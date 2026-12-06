@@ -15,6 +15,9 @@ from dialog import DialogManager
 from harada import core as harada_core
 from harada.store import HaradaStore
 from harada.handlers import Harada, HELP as HARADA_HELP
+from speech.store import SpeechStore
+from speech.handlers import Speech
+from speech.content import HELP as SPEECH_HELP
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -23,13 +26,27 @@ BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = int(os.environ["CHAT_ID"])
 TIMEZONE = os.environ.get("TIMEZONE", "Europe/Moscow").strip()
 HABITS_TIME = os.environ.get("HABITS_TIME", "21:00").strip()  # вечерний чек-ин привычек
+SPEECH_TIME = os.environ.get("SPEECH_TIME", "20:30").strip()  # вечерняя проверка речи
+SPEECH_LANG = os.environ.get("SPEECH_LANG", "alt").strip()    # ru | en | alt (чередовать по дням)
 
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 db = SheetsDB()
 harada = Harada(HaradaStore(harada_core.load_grid(), db.spreadsheet), CHAT_ID, TIMEZONE)
-dialog = DialogManager(db, on_done=harada.send_today)
+speech = Speech(SpeechStore(db.spreadsheet), CHAT_ID, TIMEZONE, SPEECH_LANG)
+
+
+async def after_ritual(bot, chat_id):
+    """После ритуала: карточка дня из сетки, затем тренировка речи."""
+    try:
+        await harada.send_today(bot, chat_id)
+    finally:
+        await speech.send_card(bot, chat_id)
+
+
+dialog = DialogManager(db, on_done=after_ritual)
 dp.include_router(harada.router)
+dp.include_router(speech.router)
 
 
 @dp.message(Command("start"))
@@ -45,6 +62,7 @@ async def cmd_start(message: Message):
         + HARADA_HELP,
         parse_mode="Markdown",
     )
+    await message.answer(SPEECH_HELP, parse_mode="HTML")
 
 
 @dp.message(Command("ritual"))
@@ -81,6 +99,8 @@ async def cmd_stats(message: Message):
 
 @dp.message(F.text & ~F.text.startswith("/"))
 async def handle_text(message: Message):
+    if await speech.handle_text(bot, message):  # ждали новые слова после «➕ Добавить слова»
+        return
     await dialog.handle_answer(bot, message.chat.id, message.text)
 
 
@@ -96,8 +116,9 @@ async def main():
         CronTrigger(hour=7, minute=0, timezone=TIMEZONE),
     )
     harada.schedule(scheduler, bot, HABITS_TIME)
+    speech.schedule(scheduler, bot, SPEECH_TIME)
     scheduler.start()
-    logger.info(f"Scheduler started. Ritual runs at 7:00, habits check-in at {HABITS_TIME} {TIMEZONE}")
+    logger.info(f"Scheduler started. Ritual 7:00, speech check {SPEECH_TIME}, habits {HABITS_TIME} {TIMEZONE}")
     await dp.start_polling(bot)
 
 
